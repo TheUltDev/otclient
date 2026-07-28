@@ -1,0 +1,62 @@
+name: Aulos Release
+
+# Builds the patched browser bundle from this branch and publishes the
+# 4.1-aulos1 release consumed by aulos `packages/tools/src/client/mod.rs`.
+# otclient-browser.zip mirrors the upstream release-asset layout
+# (docker-browser-build.log + build-emscripten-web/*).
+# otclient-windows-cmake-release.zip is the upstream 4.1 asset re-hosted
+# verbatim: the patch only touches the __EMSCRIPTEN__ login path, so the
+# native binary is unaffected.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to create/update
+        required: false
+        default: 4.1-aulos1
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Browser bundle + release
+    runs-on: ubuntu-latest
+    env:
+      BUILD_LOG: docker-browser-build.log
+      OUTPUT_DIR: build-emscripten-web
+      RELEASE_TAG: ${{ inputs.release_tag || '4.1-aulos1' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Build browser bundle with Docker
+        run: bash Dockerfile.browser.sh
+
+      - name: Zip browser bundle (upstream asset layout)
+        run: zip -r otclient-browser.zip "$BUILD_LOG" "$OUTPUT_DIR"
+
+      - name: Fetch upstream 4.1 native Windows zip (re-hosted verbatim)
+        run: |
+          curl -fL --retry 3 -o otclient-windows-cmake-release.zip \
+            https://github.com/opentibiabr/otclient/releases/download/4.1/otclient-windows-cmake-release.zip
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="opentibiabr/otclient 4.1 (99d43bd) + one-line fix: the emscripten doRequest now sets HttpResponse.connected, so a successful wasm HTTP login no longer surfaces as 'Login Error: Unknown error'.
+
+          - otclient-browser.zip: rebuilt from this branch (patched).
+          - otclient-windows-cmake-release.zip: upstream 4.1 asset re-hosted verbatim (the patch only affects the __EMSCRIPTEN__ path)."
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              otclient-browser.zip otclient-windows-cmake-release.zip
+          else
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$RELEASE_TAG — emscripten HTTP login fix" \
+              --notes "$NOTES" \
+              otclient-browser.zip otclient-windows-cmake-release.zip
+          fi
